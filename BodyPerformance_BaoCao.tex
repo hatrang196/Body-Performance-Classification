@@ -1,0 +1,604 @@
+% !TEX program = xelatex
+\documentclass[12pt,a4paper]{article}
+
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Termes}
+\setsansfont{TeX Gyre Heros}
+\setmonofont{DejaVu Sans Mono}[Scale=0.82]
+\renewcommand{\tablename}{Bảng}
+\renewcommand{\figurename}{Hình}
+\renewcommand{\contentsname}{Mục lục}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx,booktabs,float,array,tabularx,amsmath,amssymb,enumitem,xcolor,setspace,microtype}
+\usepackage[font=small,labelfont=bf,labelsep=period]{caption}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titlesec}
+
+\setstretch{1.15}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\titleformat{\section}{\Large\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection.}{0.6em}{}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Xử lý số liệu thống kê -- Đồ án cuối kỳ}
+\fancyhead[R]{\small Body Performance Data}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\graphicspath{{figures/}{./}}
+\newcommand{\hinh}[3]{%
+  \begin{figure}[H]\centering
+  \includegraphics[width=#2\textwidth]{#1}
+  \caption{#3}\label{fig:#1}
+  \end{figure}}
+
+\begin{document}
+
+% ------------------------------------------------------------------ BÌA
+\begin{titlepage}
+\centering
+{\bfseries\large ĐẠI HỌC QUỐC GIA TP. HỒ CHÍ MINH\\[3pt]
+TRƯỜNG ĐẠI HỌC KHOA HỌC TỰ NHIÊN\\[3pt]}
+KHOA TOÁN -- TIN HỌC
+
+\vspace{3.2cm}
+{\bfseries\large XỬ LÝ SỐ LIỆU THỐNG KÊ}
+
+\vspace{2.6cm}
+{\bfseries\fontsize{26}{30}\selectfont ĐỒ ÁN CUỐI KỲ}\\[14pt]
+{\bfseries\LARGE PHÂN TÍCH DỮ LIỆU THỂ LỰC}\\[6pt]
+{\bfseries\Large (BODY PERFORMANCE DATA)}
+
+\vspace{3cm}
+{\bfseries Giảng viên hướng dẫn:}\\[3pt]
+TS. Tô Đức Khánh
+
+\vfill
+Học kỳ I, năm học 2024--2025\\[3pt]
+Tp. Hồ Chí Minh
+\end{titlepage}
+
+% ------------------------------------------------------------------ TÓM TẮT + MỤC LỤC
+\pagenumbering{roman}
+\section*{Tóm tắt}
+Báo cáo phân tích bộ dữ liệu \texttt{bodyPerformance.csv} gồm 13,393 người tham gia tập luyện tại Hàn Quốc, nhằm giúp chuyên gia sức khỏe hiểu các chỉ số thể lực liên quan thế nào tới hạng hiệu suất (A--D) và chỉ số nào quan trọng nhất. Sau khi loại 13 dòng trùng hoặc bất hợp lý sinh lý (0.10\%), dữ liệu được mô tả, kiểm định (Kruskal--Wallis, $\chi^2$), hiệu chỉnh đồng thời bằng hồi quy logistic thứ tự, và dùng để huấn luyện ba mô hình phân loại (multinomial logistic, logistic thứ tự, Random Forest).
+
+Kết quả chính: (i) độ dẻo và số lần gập bụng là hai chỉ số phân biệt hạng mạnh nhất, còn huyết áp gần như không phân biệt hạng; (ii) tuổi và giới tính không đứng riêng mà tác động qua việc hiệu chỉnh kết quả đo, gợi ý hạng được phân theo mức đạt tương đối; (iii) Random Forest dự đoán đúng 73.4\% trên tập kiểm tra, cao hơn multinomial logistic (61.0\%) khoảng 12.4 điểm phần trăm, chênh lệch có ý nghĩa thống kê; (iv) dữ liệu cắt ngang nên không cho phép kết luận nhân quả về hiệu quả của việc tập luyện.
+
+\tableofcontents
+\newpage
+\pagenumbering{arabic}
+
+% ------------------------------------------------------------------ 1
+\section{Giới thiệu và đề xuất phân tích}
+
+\subsection{Bối cảnh và dữ liệu}
+Phong trào tập luyện thể thao ngày càng thu hút nhiều nhóm tuổi và cả hai giới. Bộ dữ liệu \texttt{bodyPerformance.csv} ghi nhận kết quả đo thể lực của 13,393 người tham gia tập luyện tại Hàn Quốc, gồm 11 biến đo lường và biến phân lớp hiệu suất \texttt{class} (hạng A là tốt nhất, hạng D là kém nhất). Hình~\ref{fig:Image} minh họa lý do cần xem xét thành phần cơ thể chứ không chỉ cân nặng khi đánh giá hiệu suất vận động.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.78\textwidth]{Image.png}
+\caption{Thành phần cơ thể ảnh hưởng tới hiệu suất vận động (nguồn: Inscyd).}\label{fig:Image}
+\end{figure}
+
+\begin{table}[H]
+\centering\small
+\caption{Từ điển biến}\label{tab:dict}
+\begin{tabular}{lll}
+\toprule
+Biến & Ý nghĩa & Đơn vị / giá trị \\
+\midrule
+\texttt{age} & Tuổi & năm \\
+\texttt{gender} & Giới tính & F: nữ; M: nam \\
+\texttt{height\_cm} & Chiều cao & cm \\
+\texttt{weight\_kg} & Cân nặng & kg \\
+\texttt{body\_fat} & Phần trăm mỡ cơ thể & \% \\
+\texttt{diastolic} & Huyết áp tâm trương & mmHg \\
+\texttt{systolic} & Huyết áp tâm thu & mmHg \\
+\texttt{grip\_force} & Lực bóp tay & kg \\
+\texttt{sit\_bend} & Độ dẻo: ngồi gập người về phía trước & cm (âm: chưa chạm mũi chân) \\
+\texttt{sit\_ups} & Số lần gập bụng & lần \\
+\texttt{broad\_jump} & Nhảy xa tại chỗ & cm \\
+\texttt{class} & Hạng hiệu suất & A (tốt nhất) $>$ B $>$ C $>$ D \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Hai điểm khác với mô tả của đề bài: tuổi thực tế nằm trong khoảng 21--64 (đề ghi 20--64), và đơn vị huyết áp là mmHg (đề ghi nhầm là ``phút'').
+
+\subsection{Mục tiêu phân tích}
+Đề bài yêu cầu xử lý dữ liệu để giúp chuyên gia sức khỏe biết hiệu quả của việc tập luyện và các yếu tố ảnh hưởng. Từ đó đề xuất năm mục tiêu trong Bảng~\ref{tab:muctieu}.
+
+\begin{table}[H]
+\centering\small
+\caption{Các mục tiêu phân tích}\label{tab:muctieu}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}p{4.6cm}X@{}}
+\toprule
+Mã & Mục tiêu & Câu hỏi cần trả lời \\
+\midrule
+M1 & Làm sạch, chuẩn hóa dữ liệu & Dữ liệu có thiếu, trùng, giá trị bất hợp lý không? Xử lý thế nào? \\
+M2 & Mô tả và so sánh theo hạng A--D và giới tính & Đặc điểm người tham gia ra sao? Các hạng khác nhau ở những chỉ số nào? \\
+M3 & Xác định yếu tố gắn với hạng hiệu suất & Khác biệt có ý nghĩa thống kê không, mạnh cỡ nào, còn lại gì sau khi hiệu chỉnh tuổi và giới? \\
+M4 & Xây dựng và so sánh mô hình phân loại hạng & Mô hình nào dự đoán tốt nhất, độ tin cậy ra sao? \\
+M5 & Xếp hạng tầm quan trọng của biến và rút khuyến nghị & Nhóm chỉ số nào đóng góp nhiều nhất cho việc phân hạng? \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Phương pháp và chiến lược cho từng mục tiêu}
+\begin{table}[H]
+\centering\small
+\caption{Chiến lược phân tích cho từng mục tiêu}\label{tab:phuongphap}
+\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Mục tiêu & Các bước & Công cụ thống kê \\
+\midrule
+M1 & Kiểm tra NA, dòng trùng, miền giá trị; đặt quy tắc loại giá trị bất hợp lý sinh lý; tạo BMI & Thống kê mô tả, quy tắc miền giá trị, quy tắc IQR (chỉ để khảo sát) \\
+M2 & Bảng tóm tắt tổng thể và theo hạng; histogram, boxplot theo hạng và giới; ma trận tương quan & Trung bình, độ lệch chuẩn, trung vị, độ lệch (skewness), tương quan Spearman, VIF \\
+M3 & Kiểm định khác biệt giữa bốn hạng cho từng biến; kiểm định cặp; kiểm định độc lập với giới tính và nhóm BMI; hồi quy logistic thứ tự (OR hiệu chỉnh) & Kruskal--Wallis và $\varepsilon^2$, Wilcoxon cặp (Holm), $\chi^2$ và Cramér's $V$, \texttt{polr} \\
+M4 & Chia 80/20 phân tầng; kiểm chứng chéo 5 lớp để chọn tham số; đánh giá trên tập kiểm tra; so sánh có kiểm định & Multinomial logistic, logistic thứ tự, Random Forest; Accuracy, Kappa, weighted Kappa, F1; bootstrap, McNemar \\
+M5 & Độ quan trọng theo hoán vị và Gini; so sánh ba tập biến & Permutation importance, Random Forest theo tập biến \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Kiểm định phi tham số được chọn cho M3 vì nhiều biến lệch hoặc đa đỉnh (mục~\ref{sec:mota}), nên so sánh theo hạng (rank) an toàn hơn so sánh trung bình.
+
+\subsection{Giới hạn về suy luận nhân quả}
+Dữ liệu là một lần đo cắt ngang và không có biến về tần suất hay khối lượng tập luyện. Vì vậy báo cáo không thể kết luận về ``hiệu quả của việc tập thể dục'' theo nghĩa nhân quả; câu hỏi được trả lời bằng cách đánh giá mối liên hệ giữa các chỉ số thể lực, thành phần cơ thể và hạng hiệu suất.
+
+% ------------------------------------------------------------------ 2
+\section{Dữ liệu và làm sạch (M1)}
+
+\subsection{Kiểm tra chất lượng}
+Dữ liệu có 13,393 dòng, 12 cột, không có ô thiếu (NA) và có 1 dòng trùng hoàn toàn. Bốn hạng gần như cân bằng tuyệt đối (khoảng 3\,348 người mỗi hạng), vì vậy Accuracy là thước đo hợp lý và mức đoán ngẫu nhiên là khoảng 25\%.
+
+Tuy nhiên, thống kê tóm tắt cho thấy một số giá trị bất hợp lý (huyết áp bằng 0, độ dẻo 213~cm, mỡ cơ thể 78,4\%). Các giá trị này được xử lý bằng quy tắc sinh lý có lập luận (Bảng~\ref{tab:loai}), không dùng IQR một cách máy móc.
+
+\begin{table}[H]
+\centering\small
+\caption{Các quy tắc loại bỏ giá trị bất hợp lý}\label{tab:loai}
+\begin{tabular}{p{10.5cm}r}
+\toprule
+Quy tắc loại & Số dòng \\
+\midrule
+Dòng trùng lặp hoàn toàn & 1 \\
+Huyết áp bất hợp lý (tâm trương $<$ 40, tâm thu $<$ 70 hoặc tâm trương $\ge$ tâm thu) & 9 \\
+Độ dẻo $>$ 60 cm (vượt khả năng cơ thể; hai giá trị 185 và 213 cm) & 2 \\
+Mỡ cơ thể $>$ 60\% (không phù hợp với người đang tập luyện) & 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Tổng cộng 13 dòng (0.10\%) bị loại, còn lại 13,380 dòng. Các giá trị sau được \emph{giữ lại có chủ đích}: độ dẻo âm (642 người, nghĩa là chưa chạm được mũi chân, hoàn toàn hợp lệ) và giá trị 0 ở lực bóp tay (3 người), số lần gập bụng (125) và nhảy xa (10), vì đây có thể là kết quả thật của người kém thể lực chứ không nhất thiết là lỗi nhập liệu.
+
+\subsection{Ngoại lai theo quy tắc IQR}
+Quy tắc IQR \emph{không} được dùng để loại dữ liệu, vì (i) điểm nằm ngoài rào Tukey ở các biến sinh lý phần lớn vẫn là giá trị hợp lệ; (ii) nếu định nghĩa ngoại lai theo từng nhóm BMI thì sẽ là lập luận vòng do nhóm BMI được tạo từ chính BMI. Bảng~\ref{tab:iqr} chỉ đếm số điểm ngoài rào để biết mức độ lệch; các điểm này được giữ lại và ta dùng phương pháp bền (kiểm định hạng, Random Forest). Độ dẻo có nhiều điểm ngoài rào nhất do phân bố lệch trái.
+
+\begin{table}[H]
+\centering\small
+\caption{Số điểm ngoài rào Tukey (không loại bỏ)}\label{tab:iqr}
+\begin{tabular}{lrr}
+\toprule
+Biến & Số điểm ngoài rào Tukey & Tỉ lệ (\%) \\
+\midrule
+\texttt{age} & 0 & 0.00 \\
+\texttt{body\_fat} & 76 & 0.57 \\
+\texttt{diastolic} & 47 & 0.35 \\
+\texttt{systolic} & 24 & 0.18 \\
+\texttt{grip\_force} & 3 & 0.02 \\
+\texttt{sit\_bend} & 406 & 3.03 \\
+\texttt{sit\_ups} & 0 & 0.00 \\
+\texttt{broad\_jump} & 57 & 0.43 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Tạo biến mới: BMI}
+Chiều cao và cân nặng tương quan chặt ($r=0.73$) và cùng chứa thông tin về vóc dáng, nên được gộp thành
+\[
+\mathrm{BMI}=\frac{\text{cân nặng (kg)}}{\text{chiều cao (m)}^2}.
+\]
+Phân nhóm theo WHO: thiếu cân ($<18{,}5$), bình thường ($[18{,}5;25)$), thừa cân ($[25;30)$), béo phì ($\ge 30$). Số người mỗi nhóm: Thiếu cân: 338, Bình thường: 9,231, Thừa cân: 3,468, Béo phì: 343. Các mô hình dùng BMI liên tục thay cho chiều cao, cân nặng và nhóm BMI để tránh trùng lặp thông tin.
+
+% ------------------------------------------------------------------ 3
+\section{Mô tả và trực quan hóa dữ liệu (M2)}\label{sec:mota}
+
+\subsection{Thống kê mô tả}
+\begin{table}[H]
+\centering\small
+\caption{Thống kê mô tả các biến định lượng ($n=$ 13,380)}\label{tab:mota}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+Biến & Trung bình & Độ lệch chuẩn & Trung vị & Nhỏ nhất & Lớn nhất & Độ lệch (skewness) \\
+\midrule
+\texttt{age} & 36.78 & 13.63 & 32.00 & 21.00 & 64.00 & 0.60 \\
+\texttt{body\_fat} & 23.24 & 7.24 & 22.80 & 3.00 & 54.90 & 0.33 \\
+\texttt{diastolic} & 78.82 & 10.65 & 79.00 & 40.00 & 126.00 & -0.11 \\
+\texttt{systolic} & 130.27 & 14.61 & 130.00 & 82.00 & 201.00 & 0.06 \\
+\texttt{grip\_force} & 36.96 & 10.63 & 37.90 & 0.00 & 70.50 & 0.02 \\
+\texttt{sit\_bend} & 15.18 & 8.15 & 16.20 & -25.00 & 42.00 & -0.85 \\
+\texttt{sit\_ups} & 39.76 & 14.28 & 41.00 & 0.00 & 80.00 & -0.47 \\
+\texttt{broad\_jump} & 190.12 & 39.87 & 193.00 & 0.00 & 303.00 & -0.42 \\
+\texttt{bmi} & 23.61 & 2.94 & 23.46 & 11.10 & 42.91 & 0.57 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+\begin{table}[H]
+\centering\small
+\caption{Trung bình (độ lệch chuẩn) của từng biến theo hạng hiệu suất}\label{tab:theohang}
+\begin{tabular}{lrrrr}
+\toprule
+Biến & A & B & C & D \\
+\midrule
+\texttt{age} & 35.3 (13.0) & 37.1 (13.7) & 36.7 (13.8) & 38.1 (13.9) \\
+\texttt{bmi} & 22.7 (2.4) & 23.3 (2.6) & 23.2 (2.4) & 25.2 (3.6) \\
+\texttt{body\_fat} & 20.5 (6.4) & 22.0 (6.7) & 22.6 (6.3) & 27.7 (7.5) \\
+\texttt{broad\_jump} & 202.7 (35.9) & 195.3 (36.3) & 188.6 (39.4) & 173.8 (41.8) \\
+\texttt{diastolic} & 77.9 (10.6) & 78.7 (10.5) & 78.5 (10.6) & 80.1 (10.8) \\
+\texttt{grip\_force} & 38.6 (10.9) & 37.9 (10.4) & 36.6 (10.2) & 34.7 (10.6) \\
+\texttt{sit\_bend} & 21.3 (4.3) & 17.4 (4.8) & 14.4 (5.9) & 7.6 (9.4) \\
+\texttt{sit\_ups} & 47.8 (10.8) & 42.6 (11.7) & 38.7 (12.7) & 29.9 (15.0) \\
+\texttt{systolic} & 129.3 (14.6) & 130.7 (14.4) & 129.9 (14.5) & 131.1 (14.8) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Bảng~\ref{tab:theohang} cho thấy hạng D khác hạng A rõ nhất ở độ dẻo (trung bình 7.6~cm so với 21.3~cm) và số lần gập bụng (29.9 so với 47.8 lần); mỡ cơ thể tăng dần từ A tới D, BMI nổi bật ở hạng D (khoảng 25,2 so với 22,7--23,3 ở ba hạng còn lại), còn huyết áp và tuổi gần như không đổi giữa các hạng.
+
+\begin{table}[H]
+\centering\small
+\caption{Số người (và tỉ lệ theo hàng) theo giới tính và hạng}\label{tab:gc}
+\begin{tabular}{lrrrr}
+\toprule
+Giới tính & A & B & C & D \\
+\midrule
+Nữ (F) & 1,483 (30.1\%) & 1,184 (24.1\%) & 1,111 (22.6\%) & 1,143 (23.2\%) \\
+Nam (M) & 1,861 (22.0\%) & 2,158 (25.5\%) & 2,237 (26.4\%) & 2,203 (26.0\%) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Nam chiếm đa số ở mọi hạng, nhưng tỉ lệ hạng A ở nam (22.0\%) thấp hơn ở nữ (30.1\%) dù nam có lực bóp tay và sức bật cao hơn. Đây là dấu hiệu sớm rằng giới tính cần được hiệu chỉnh khi so sánh.
+
+\subsection{Phân phối từng biến}
+\hinh{hist_bien}{0.95}{Phân phối các biến định lượng.}
+
+Tuổi lệch phải (nhiều người trẻ, có đỉnh nhỏ ở độ tuổi 60); lực bóp tay có hai đỉnh do trộn hai giới; độ dẻo có phân bố hẹp với đuôi dài về phía âm; các biến còn lại gần đối xứng.
+
+\subsection{So sánh giữa các hạng và hai giới}
+\hinh{box_theo_hang_gioi}{0.98}{Phân phối các chỉ số theo hạng và giới tính.}
+
+Độ dẻo, số lần gập bụng, mỡ cơ thể và nhảy xa thay đổi rõ theo hạng ở cả hai giới; lực bóp tay khác nhau chủ yếu giữa nam và nữ hơn là giữa các hạng; huyết áp gần như trùng nhau giữa bốn hạng.
+
+\hinh{bmi_theo_hang}{0.7}{Cơ cấu hạng hiệu suất theo nhóm BMI.}
+
+Tỉ lệ hạng D tăng mạnh theo nhóm BMI: 87.5\% ở nhóm béo phì so với 16.8\% ở nhóm bình thường.
+
+\subsection{Ma trận tương quan và đa cộng tuyến}
+Tương quan Spearman được dùng vì nhiều biến lệch; giới tính mã hóa M = 1 và hạng mã hóa A = 4, \dots, D = 1.
+
+\hinh{tuong_quan}{0.88}{Ma trận tương quan Spearman (sắp xếp theo phân cụm).}
+
+\begin{table}[H]
+\centering\small
+\caption{Hệ số phóng đại phương sai (VIF) của các biến đưa vào mô hình}\label{tab:vif}
+\begin{tabular}{lr}
+\toprule
+Biến & VIF \\
+\midrule
+\texttt{age} & 1.88 \\
+\texttt{body\_fat} & 3.88 \\
+\texttt{diastolic} & 1.90 \\
+\texttt{systolic} & 2.08 \\
+\texttt{grip\_force} & 4.16 \\
+\texttt{sit\_bend} & 1.55 \\
+\texttt{sit\_ups} & 3.10 \\
+\texttt{broad\_jump} & 4.64 \\
+\texttt{bmi} & 2.61 \\
+\texttt{gioi\_M} & 5.09 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Cặp huyết áp tâm thu -- tâm trương có Spearman $\approx 0.68$ nhưng không gây vấn đề: mọi VIF đều xấp xỉ 5 hoặc thấp hơn. VIF của giới tính ($\approx 5.1$) ở ngưỡng biên vì giới tính gắn chặt với lực bóp tay, mỡ cơ thể và nhảy xa; cần ghi nhớ điều này khi đọc OR của giới tính.
+
+% ------------------------------------------------------------------ 4
+\section{Yếu tố gắn với hạng hiệu suất (M3)}
+
+\subsection{Khác biệt giữa bốn hạng}
+\begin{table}[H]
+\centering\small
+\caption{Kiểm định Kruskal--Wallis theo hạng; $\varepsilon^2=H/(n-1)$; số cặp khác biệt theo Wilcoxon cặp hiệu chỉnh Holm}\label{tab:kw}
+\begin{tabular}{lrrrrl}
+\toprule
+Biến & $H$ & $p$-value & $\varepsilon^2$ & Số cặp khác biệt (/6) & Mức ảnh hưởng \\
+\midrule
+\texttt{sit\_bend} & 4930.2 & $<0.0001$ & 0.369 & 6 & lớn \\
+\texttt{sit\_ups} & 2579.9 & $<0.0001$ & 0.193 & 6 & lớn \\
+\texttt{body\_fat} & 1698.4 & $<0.0001$ & 0.127 & 6 & trung bình \\
+\texttt{bmi} & 1072.2 & $<0.0001$ & 0.080 & 5 & trung bình \\
+\texttt{broad\_jump} & 811.9 & $<0.0001$ & 0.061 & 6 & trung bình \\
+\texttt{grip\_force} & 251.8 & $<0.0001$ & 0.019 & 6 & nhỏ \\
+\texttt{diastolic} & 77.1 & $<0.0001$ & 0.006 & 5 & không đáng kể \\
+\texttt{age} & 50.8 & $<0.0001$ & 0.004 & 4 & không đáng kể \\
+\texttt{systolic} & 34.1 & $<0.0001$ & 0.003 & 3 & không đáng kể \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Cả chín biến đều khác biệt có ý nghĩa thống kê giữa các hạng, nhưng với $n=13,380$ điều này gần như tất yếu, nên cần nhìn vào cỡ ảnh hưởng $\varepsilon^2$. Độ dẻo ($\varepsilon^2=0.369$) và số lần gập bụng ($\varepsilon^2=0.193$) có cỡ ảnh hưởng lớn; mỡ cơ thể, BMI và nhảy xa ở mức trung bình; lực bóp tay ở mức nhỏ; còn huyết áp và tuổi gần như không phân biệt được các hạng khi xét riêng lẻ ($\varepsilon^2<0{,}01$).
+
+\subsection{Giới tính, nhóm BMI và hạng}
+\begin{table}[H]
+\centering\small
+\caption{Kiểm định độc lập $\chi^2$}\label{tab:chi}
+\begin{tabular}{lrrrr}
+\toprule
+Cặp biến & $\chi^2$ & df & $p$-value & Cramér's $V$ \\
+\midrule
+Giới tính $\times$ Hạng & 113.5 & 3 & $<0.0001$ & 0.092 \\
+Nhóm BMI $\times$ Hạng & 1576.8 & 9 & $<0.0001$ & 0.198 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Giới tính và hạng liên hệ yếu ($V=0.092$), nhưng nhóm BMI liên hệ rõ hơn ($V=0.198$). Tuy nhiên BMI chỉ giải thích một phần nhỏ hạng hiệu suất, như phần hồi quy bên dưới sẽ cho thấy.
+
+\subsection{Tương quan với hạng theo từng giới}
+\begin{table}[H]
+\centering\small
+\caption{Hệ số Spearman giữa từng biến và hạng (A = 4, \dots, D = 1)}\label{tab:rho}
+\begin{tabular}{lrrr}
+\toprule
+Biến & Chung & Nữ & Nam \\
+\midrule
+\texttt{sit\_bend} & 0.606 & 0.628 & 0.628 \\
+\texttt{sit\_ups} & 0.436 & 0.632 & 0.498 \\
+\texttt{body\_fat} & -0.329 & -0.461 & -0.452 \\
+\texttt{bmi} & -0.251 & -0.263 & -0.219 \\
+\texttt{broad\_jump} & 0.242 & 0.539 & 0.404 \\
+\texttt{grip\_force} & 0.135 & 0.402 & 0.314 \\
+\texttt{diastolic} & -0.069 & -0.020 & -0.072 \\
+\texttt{age} & -0.051 & -0.204 & 0.048 \\
+\texttt{systolic} & -0.039 & -0.016 & -0.008 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Tách theo giới làm lộ ra điều bị che khuất khi gộp: lực bóp tay và nhảy xa tương quan dương rõ với hạng ở từng giới nhưng bị ``pha loãng'' khi gộp chung, vì nam có lực bóp tay cao hơn nữ trong khi tỉ lệ nam ở hạng cao lại thấp hơn. Tuổi gần như không liên quan khi gộp (Spearman $\approx -0.05$) nhưng có tương quan âm ở nữ. Do đó cần mô hình hiệu chỉnh đồng thời giới tính và tuổi.
+
+\subsection{Hồi quy logistic thứ tự}
+Biến \texttt{class} có thứ bậc D $<$ C $<$ B $<$ A nên mô hình logistic thứ tự (tỉ lệ odds tỉ lệ) là phù hợp. Các biến định lượng được chuẩn hóa (z-score); OR là hệ số nhân odds thuộc hạng \emph{tốt hơn} khi biến tăng 1 độ lệch chuẩn (SD), các biến khác giữ nguyên.
+
+\begin{table}[H]
+\centering\small
+\caption{Tỉ số odds (OR) thuộc hạng tốt hơn trên 1 SD; \texttt{genderM}: nam so với nữ}\label{tab:or}
+\begin{tabular}{lrrrr}
+\toprule
+Biến & OR & CI 95\% dưới & CI 95\% trên & $p$-value \\
+\midrule
+\texttt{genderM} & 0.07 & 0.06 & 0.08 & $<0.0001$ \\
+\texttt{sit\_ups} & 7.02 & 6.51 & 7.58 & $<0.0001$ \\
+\texttt{sit\_bend} & 4.98 & 4.70 & 5.29 & $<0.0001$ \\
+\texttt{age} & 3.96 & 3.74 & 4.19 & $<0.0001$ \\
+\texttt{grip\_force} & 2.12 & 1.96 & 2.29 & $<0.0001$ \\
+\texttt{bmi} & 0.48 & 0.45 & 0.51 & $<0.0001$ \\
+\texttt{broad\_jump} & 1.64 & 1.51 & 1.77 & $<0.0001$ \\
+\texttt{body\_fat} & 0.86 & 0.80 & 0.92 & $<0.0001$ \\
+\texttt{diastolic} & 0.91 & 0.86 & 0.95 & 0.0001 \\
+\texttt{systolic} & 1.03 & 0.98 & 1.08 & 0.2859 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\hinh{forest_or}{0.8}{OR thuộc hạng tốt hơn trên 1 SD (thang log) và khoảng tin cậy 95\%.}
+
+Đọc kết quả:
+\begin{itemize}
+\item \textbf{Số lần gập bụng} (OR $\approx 7.02$) và \textbf{độ dẻo} (OR $\approx 4.98$) có tác động mạnh nhất; lực bóp tay (OR $\approx 2.12$) và nhảy xa (OR $\approx 1.64$) có tác động dương nhỏ hơn.
+\item \textbf{BMI} làm giảm odds thuộc hạng tốt hơn (OR $\approx 0.48$) ngay cả khi đã tính đến các bài đo thể lực; mỡ cơ thể (OR $\approx 0.86$) và huyết áp tâm trương có tác động âm rất nhỏ; huyết áp tâm thu không có ý nghĩa ($p=0.29$).
+\item \textbf{Tuổi và giới tính đổi chiều sau khi hiệu chỉnh.} Tuổi lớn hơn làm tăng mạnh odds thuộc hạng tốt hơn (OR $\approx 3.96$) dù khi xét riêng gần như không liên quan; nam giới có odds thấp hơn nữ rất nhiều (OR $\approx 0.07$) ở cùng mức kết quả đo. Điều này \emph{gợi ý} rằng hạng A--D được phân theo mức đạt tương đối so với nhóm cùng tuổi và giới, chứ không theo số đo tuyệt đối. Đây là giả thuyết cần xác nhận bằng tài liệu mô tả cách phân hạng của bộ dữ liệu.
+\end{itemize}
+
+Về giả định tỉ lệ odds: so với multinomial logistic (không ràng buộc), kiểm định tỉ số hợp lý cho $\mathrm{LR}=209.8$ với $20$ bậc tự do ($p<0{,}0001$), và AIC của mô hình thứ tự (23,563) cao hơn của multinomial (23,394). Với cỡ mẫu lớn kiểm định này gần như luôn bác bỏ, nên mô hình thứ tự được dùng chủ yếu để \emph{diễn giải}, còn khả năng dự đoán được so sánh trực tiếp ở mục sau.
+
+\hinh{hieu_ung_polr}{0.95}{Xác suất dự đoán thuộc từng hạng khi thay đổi một chỉ số thể lực (các biến khác ở trung vị; nét liền: nữ, nét đứt: nam).}
+
+Khi số lần gập bụng hoặc độ dẻo tăng, xác suất thuộc hạng A tăng và xác suất thuộc hạng D giảm rõ rệt; đường của nam và nữ tách nhau, nghĩa là cùng một số đo nhưng xác suất thuộc từng hạng khác nhau.
+
+% ------------------------------------------------------------------ 5
+\section{Mô hình dự đoán hạng hiệu suất (M4)}
+
+\subsection{Thiết lập đánh giá}
+Dữ liệu được chia phân tầng theo hạng: 80\% huấn luyện (10,706 người; chọn tham số bằng kiểm chứng chéo 5 lớp) và 20\% kiểm tra (2,674 người; chỉ dùng một lần để báo cáo). Các biến định lượng được chuẩn hóa bằng trung bình và độ lệch chuẩn của tập huấn luyện để tránh rò rỉ thông tin; Random Forest không cần chuẩn hóa. Ba mô hình được so sánh: multinomial logistic, logistic thứ tự và Random Forest (500 cây, \texttt{mtry} chọn bằng kiểm chứng chéo).
+
+Các độ đo gồm Accuracy, Kappa của Cohen, Kappa có trọng số bình phương (phạt nặng hơn các nhầm lẫn xa hạng), Precision, Recall và F1 theo hạng. Macro-F1 là trung bình F1 của từng hạng, $F1_i=2P_iR_i/(P_i+R_i)$; không dùng công thức $2\bar P\bar R/(1/\bar P+1/\bar R)$ vì công thức này chia cho tổng nghịch đảo thay vì tổng và làm Macro-F1 thấp giả tạo khoảng 2,5 lần.
+
+\subsection{Chọn tham số và so sánh bằng kiểm chứng chéo}
+\begin{table}[H]
+\centering\small
+\caption{Kiểm chứng chéo 5 lớp trên tập huấn luyện}\label{tab:cv}
+\begin{tabular}{lrrrr}
+\toprule
+Mô hình & Accuracy TB & Accuracy SD & Kappa TB & Macro-F1 TB \\
+\midrule
+Multinomial logistic & 0.6138 & 0.0103 & 0.4850 & 0.6115 \\
+Logistic thứ tự & 0.6027 & 0.0127 & 0.4702 & 0.6056 \\
+Random Forest (mtry = 2) & 0.7328 & 0.0083 & 0.6437 & 0.7320 \\
+Random Forest (mtry = 3) & 0.7423 & 0.0117 & 0.6564 & 0.7419 \\
+Random Forest (mtry = 4) & 0.7431 & 0.0075 & 0.6575 & 0.7428 \\
+Random Forest (mtry = 6) & 0.7460 & 0.0107 & 0.6614 & 0.7459 \\
+Random Forest (mtry = 8) & 0.7440 & 0.0105 & 0.6586 & 0.7441 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Random Forest vượt xa hai mô hình tuyến tính ở mọi giá trị \texttt{mtry} được thử (khoảng 74.6\% so với 61.4\% của multinomial logistic) và chênh lệch giữa các \texttt{mtry} nhỏ; \texttt{mtry} $=6$ cho Accuracy trung bình cao nhất và được chọn.
+
+\subsection{Đánh giá trên tập kiểm tra}
+\begin{table}[H]
+\centering\small
+\caption{So sánh ba mô hình trên tập kiểm tra (mức đoán ngẫu nhiên $\approx 0.25$)}\label{tab:ss}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+Mô hình & Accuracy & CI 95\% dưới & CI 95\% trên & Kappa & Weighted $\kappa$ & Macro-F1 & Đúng hoặc lệch $\le 1$ hạng \\
+\midrule
+Multinomial logistic & 0.610 & 0.591 & 0.628 & 0.480 & 0.774 & 0.607 & 0.943 \\
+Logistic thứ tự & 0.607 & 0.588 & 0.626 & 0.476 & 0.775 & 0.609 & 0.951 \\
+Random Forest & 0.734 & 0.717 & 0.751 & 0.645 & 0.815 & 0.733 & 0.936 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+Random Forest đạt Accuracy 73.4\% (khoảng tin cậy 95\%: 71.7\%--75.1\%) so với 61.0\% của multinomial logistic và 60.7\% của logistic thứ tự; cả ba đều vượt xa mức ngẫu nhiên 25\%. Hai mô hình tuyến tính gần như ngang nhau. Mô hình thứ tự cho tỉ lệ đúng hoặc lệch tối đa một hạng cao nhất (95.1\%), nghĩa là sai lầm của nó thường là nhầm sang hạng kề bên. Random Forest có Kappa 0.645, Kappa có trọng số 0.815 và Macro-F1 0.733 (so với 0.607 của multinomial logistic).
+
+\begin{table}[H]
+\centering\small
+\caption{Precision, Recall và F1 theo hạng trên tập kiểm tra}\label{tab:hang}
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Random Forest} & \multicolumn{3}{c}{Multinomial logistic} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Hạng & Precision & Recall & F1 & Precision & Recall & F1 \\
+\midrule
+A & 0.700 & 0.882 & 0.781 & 0.654 & 0.731 & 0.690 \\
+B & 0.611 & 0.573 & 0.592 & 0.444 & 0.412 & 0.427 \\
+C & 0.737 & 0.665 & 0.699 & 0.536 & 0.522 & 0.529 \\
+D & 0.907 & 0.816 & 0.859 & 0.790 & 0.776 & 0.783 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\begin{table}[H]
+\centering
+\caption{Ma trận nhầm lẫn trên tập kiểm tra (hàng: thực tế, cột: dự đoán)}\label{tab:conf}
+\begin{minipage}[t]{0.48\textwidth}\centering\small\textbf{Random Forest}\\[2pt]
+\begin{tabular}{l|rrrr}
+\toprule
+Thực tế $\backslash$ Dự đoán & A & B & C & D \\
+\midrule
+A & 589 & 69 & 9 & 1 \\
+B & 170 & 383 & 80 & 35 \\
+C & 73 & 131 & 445 & 20 \\
+D & 9 & 44 & 70 & 546 \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\textwidth}\centering\small\textbf{Multinomial logistic}\\[2pt]
+\begin{tabular}{l|rrrr}
+\toprule
+Thực tế $\backslash$ Dự đoán & A & B & C & D \\
+\midrule
+A & 488 & 172 & 8 & 0 \\
+B & 177 & 275 & 189 & 27 \\
+C & 73 & 136 & 349 & 111 \\
+D & 8 & 37 & 105 & 519 \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+
+\hinh{ma_tran_nham_rf}{0.62}{Ma trận nhầm lẫn của Random Forest (tỉ lệ theo hàng).}
+
+Random Forest nhận diện tốt nhất hai đầu thang: hạng D (Precision 90.7\%) và hạng A (Recall 88.2\%). Hai hạng giữa B và C khó nhất (F1 lần lượt 0.592 và 0.699), vì mỗi hạng nằm giữa hai hạng kề bên và ranh giới giữa các hạng liên tiếp vốn mờ; phần lớn nhầm lẫn rơi vào hạng liền kề (93.6\% dự đoán đúng hoặc lệch tối đa một hạng). Với multinomial logistic, hạng B chỉ đạt F1 $=0.427$, tức là gần như không tách được hạng B khỏi các hạng kề.
+
+\subsection{Kiểm định sự khác biệt giữa hai mô hình}
+Trên cùng tập kiểm tra, Random Forest cao hơn multinomial logistic 12.4 điểm phần trăm Accuracy; khoảng bootstrap 95\% (4\,000 lần lấy mẫu cặp) là [10.4; 14.3] điểm, không chứa 0, và kiểm định McNemar cho $\chi^2=148.9$ với $p<0{,}0001$. Kết quả nhất quán với kiểm chứng chéo, nên ưu thế của Random Forest không phải do may rủi của một lần chia dữ liệu.
+
+% ------------------------------------------------------------------ 6
+\section{Tầm quan trọng của biến và vai trò của từng nhóm chỉ số (M5)}
+
+\subsection{Độ quan trọng trong Random Forest}
+\begin{table}[H]
+\centering\small
+\caption{Độ quan trọng của biến trong Random Forest}\label{tab:imp}
+\begin{tabular}{lrr}
+\toprule
+Biến & Giảm Accuracy khi hoán vị & Giảm Gini trung bình \\
+\midrule
+\texttt{sit\_bend} & 0.216 & 2227.5 \\
+\texttt{sit\_ups} & 0.166 & 1225.3 \\
+\texttt{age} & 0.089 & 886.8 \\
+\texttt{gender} & 0.070 & 131.9 \\
+\texttt{grip\_force} & 0.061 & 664.6 \\
+\texttt{body\_fat} & 0.055 & 786.7 \\
+\texttt{bmi} & 0.049 & 767.7 \\
+\texttt{broad\_jump} & 0.047 & 574.4 \\
+\texttt{systolic} & 0.004 & 394.0 \\
+\texttt{diastolic} & 0.003 & 369.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\hinh{importance_rf}{0.95}{Độ quan trọng của biến theo hoán vị (trái) và theo Gini (phải).}
+
+Độ dẻo (0.216) và số lần gập bụng (0.166) là hai biến quan trọng nhất theo cả hai thước đo; huyết áp gần như không đóng góp. Tuổi đứng thứ ba (0.089). Giảm Gini thiên lệch về biến liên tục có nhiều giá trị khác nhau và bất lợi cho biến nhị phân, nên theo Gini giới tính xếp cuối; nhưng theo độ quan trọng hoán vị, giới tính đứng thứ 4 trong 10 biến (giảm Accuracy 0.070), cao hơn lực bóp tay, mỡ cơ thể, BMI và nhảy xa. Vì vậy độ quan trọng hoán vị được dùng làm tiêu chí chính, và kết quả nhất quán với phần M3 rằng tuổi và giới tính tác động qua việc hiệu chỉnh kết quả đo.
+
+\subsection{Nhóm chỉ số nào đóng góp nhiều nhất?}
+Ta so sánh Random Forest chỉ dùng bốn bài kiểm tra thể lực, chỉ dùng thành phần cơ thể cùng tuổi, giới và huyết áp, và dùng tất cả biến.
+
+\begin{table}[H]
+\centering\small
+\caption{Random Forest với các tập biến khác nhau (tập kiểm tra)}\label{tab:nhom}
+\begin{tabular}{lrrrr}
+\toprule
+Tập biến & Số biến & Accuracy & Kappa & Macro-F1 \\
+\midrule
+Chỉ bài kiểm tra thể lực & 4 & 0.571 & 0.428 & 0.572 \\
+Chỉ thành phần cơ thể, huyết áp, tuổi, giới & 6 & 0.407 & 0.210 & 0.403 \\
+Tất cả biến & 10 & 0.723 & 0.631 & 0.721 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+Bốn bài kiểm tra thể lực đứng riêng đạt Accuracy 57.1\%; nhóm thành phần cơ thể, huyết áp, tuổi và giới tính đứng riêng chỉ đạt 40.7\% (hơn mức ngẫu nhiên 25\% nhưng thấp hơn nhiều); khi kết hợp cả hai, Accuracy tăng lên 72.3\%. Mức tăng lớn hơn hẳn tổng đóng góp riêng rẽ này là dấu hiệu của tương tác: các bài đo thể lực chỉ ``đọc'' đúng khi được đặt cạnh tuổi, giới tính (và vóc dáng) của người đó. Kết quả phù hợp với giả thuyết phân hạng tương đối ở phần M3, nhưng bản thân dữ liệu không đủ để chứng minh giả thuyết này.
+
+% ------------------------------------------------------------------ 7
+\section{Kết luận và khuyến nghị}
+
+\subsection{Kết quả chính}
+\begin{enumerate}
+\item \textbf{Dữ liệu (M1):} không thiếu giá trị; loại 13 dòng (0.10\%) trùng lặp hoặc bất hợp lý sinh lý; giữ các giá trị hiếm nhưng hợp lệ.
+\item \textbf{Mô tả (M2):} bốn hạng cân bằng; hạng D khác hạng A rõ nhất ở độ dẻo (7.6 so với 21.3~cm) và số lần gập bụng (29.9 so với 47.8 lần); giới tính và độ tuổi làm méo các so sánh gộp, nên các suy luận quan trọng đều hiệu chỉnh đồng thời.
+\item \textbf{Yếu tố gắn với hạng (M3):} độ dẻo và số lần gập bụng là hai yếu tố mạnh nhất (cỡ ảnh hưởng lớn; OR hiệu chỉnh 4.98 và 7.02 trên 1 SD); BMI và mỡ cơ thể làm giảm khả năng thuộc hạng tốt; huyết áp gần như không phân biệt hạng; tuổi và giới tính tác động qua việc hiệu chỉnh kết quả đo chứ không đứng riêng.
+\item \textbf{Dự đoán (M4):} Random Forest đạt Accuracy 73.4\% trên tập kiểm tra, so với 61.0\% của multinomial logistic; chênh lệch có ý nghĩa thống kê theo cả McNemar lẫn bootstrap; phần lớn sai lầm rơi vào hạng liền kề.
+\item \textbf{Nhóm chỉ số (M5):} bài kiểm tra thể lực đứng riêng đạt 57.1\%, thành phần cơ thể cùng tuổi, giới và huyết áp đứng riêng chỉ 40.7\%, kết hợp đạt 72.3\%.
+\end{enumerate}
+
+\subsection{Khuyến nghị cho chuyên gia sức khỏe}
+\begin{itemize}
+\item Theo dõi đồng thời nhiều chỉ số thay vì chỉ cân nặng hay BMI, vì BMI chỉ giải thích một phần nhỏ hạng hiệu suất.
+\item Đánh giá mỗi người so với nhóm cùng giới và độ tuổi; ưu tiên các bài đo có độ phân biệt cao nhất (độ dẻo và số lần gập bụng).
+\item Huyết áp không giúp phân biệt hạng thể lực trong dữ liệu này; nên xem đây là chỉ số sức khỏe riêng, không phải chỉ báo hiệu suất vận động.
+\end{itemize}
+
+\subsection{Hạn chế}
+\begin{enumerate}
+\item Dữ liệu cắt ngang nên không suy ra được quan hệ nhân quả.
+\item Không có biến về tần suất tập, dinh dưỡng, giấc ngủ, nên không thể kết luận về các lời khuyên lối sống kiểu ``ăn đúng, ngủ đủ''.
+\item Hạng A--D có khả năng được xây dựng từ chính các bài đo, nên khả năng dự đoán cao một phần phản ánh cách phân hạng chứ không phải quy luật sinh học độc lập; cách phân hạng cần được xác nhận từ nguồn dữ liệu gốc.
+\item Mô hình tuyến tính cộng tính không bắt được quan hệ phi tuyến và tương tác giới--tuổi--thể lực; đây có thể là một phần lý do Random Forest vượt trội, nhưng chưa được kiểm chứng riêng.
+\item Mẫu là người tham gia chương trình tập luyện tại Hàn Quốc, cần thận trọng khi khái quát hóa.
+\end{enumerate}
+
+\end{document}

@@ -1,0 +1,700 @@
+---
+title: "Đồ án cuối kỳ — Xử lý số liệu thống kê"
+subtitle: "Project 3: Phân tích dữ liệu thể lực (Body Performance Data)"
+date: "Học kỳ I, năm học 2024–2025"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center", out.width = "92%", dpi = 130)
+options(scipen = 999, digits = 4)
+Sys.setlocale("LC_ALL", "C.UTF-8") |> invisible()
+
+suppressPackageStartupMessages({
+  library(MASS)          # polr (hồi quy logistic thứ tự); nạp trước dplyr để tránh che hàm select
+  library(dplyr)
+  library(tidyr)
+  library(readr)
+  library(ggplot2)
+  library(nnet)          # multinom
+  library(randomForest)
+  library(caret)         # createDataPartition, createFolds
+  library(boot)          # bootstrap
+  library(knitr)
+})
+
+dir.create("figures", showWarnings = FALSE)
+dir.create("results", showWarnings = FALSE)
+
+# ---- Hàm tiện ích ------------------------------------------------------------
+pct <- function(x, d = 1) sprintf("%.*f%%", d, 100 * x)
+f3  <- function(x) formatC(x, format = "f", digits = 3)
+fp  <- function(p) ifelse(p < 0.0001, "<0.0001", formatC(p, format = "f", digits = 4))
+luu_hinh <- function(p, ten, w = 7.5, h = 4.5) {
+  ggsave(file.path("figures", paste0(ten, ".png")), p, width = w, height = h, dpi = 200)
+  print(p)
+}
+luu_bang <- function(df, ten) write_csv(df, file.path("results", paste0(ten, ".csv")))
+
+theme_set(theme_minimal(base_size = 11) +
+            theme(plot.title = element_text(face = "bold"), legend.position = "bottom"))
+mau_hang <- c(A = "#1b9e77", B = "#7570b3", C = "#e6ab02", D = "#d95f02")
+LV <- c("A", "B", "C", "D")           # thứ tự hiển thị: A (tốt nhất) -> D (kém nhất)
+```
+
+```{r anh-minh-hoa, echo=FALSE, out.width="80%", fig.cap="Thành phần cơ thể (không chỉ cân nặng) ảnh hưởng tới hiệu suất vận động. Nguồn: Inscyd."}
+if (file.exists("Image.png")) knitr::include_graphics("Image.png")
+```
+
+# Đề xuất phân tích
+
+## Bối cảnh và dữ liệu
+
+Phong trào tập luyện thể thao ngày càng thu hút nhiều nhóm tuổi và cả hai giới. Bộ dữ liệu `bodyPerformance.csv` ghi nhận kết quả đo thể lực của 13,393 người tham gia tập luyện tại Hàn Quốc, gồm 11 biến đo lường và một biến phân lớp hiệu suất `class` (A: tốt nhất, B, C, D: kém nhất). Yêu cầu của đề bài là xử lý dữ liệu để giúp chuyên gia sức khỏe hiểu **các chỉ số thể lực liên quan thế nào tới hiệu suất tập luyện** và **yếu tố nào quan trọng nhất**.
+
+Một lưu ý phương pháp luận: dữ liệu là *một lần đo cắt ngang*, không có biến về tần suất hay khối lượng tập luyện, nên không thể kết luận quan hệ nhân quả của "việc tập thể dục". Báo cáo này trả lời bằng cách đánh giá mối liên hệ giữa các chỉ số thể lực / thành phần cơ thể và hạng hiệu suất.
+
+## Mục tiêu phân tích
+
+| Mã | Mục tiêu | Câu hỏi cần trả lời |
+|----|----------|---------------------|
+| M1 | Làm sạch, chuẩn hóa dữ liệu | Dữ liệu có thiếu, trùng, giá trị bất hợp lý không? Xử lý thế nào? |
+| M2 | Mô tả và so sánh theo hạng A–D và giới tính | Đặc điểm người tham gia ra sao? Hạng khác nhau ở những chỉ số nào? |
+| M3 | Xác định yếu tố gắn với hạng hiệu suất | Khác biệt có ý nghĩa thống kê không, mạnh cỡ nào, còn lại sau khi hiệu chỉnh tuổi/giới? |
+| M4 | Xây dựng và so sánh mô hình phân loại hạng | Mô hình nào dự đoán tốt nhất, độ tin cậy ra sao? |
+| M5 | Xếp hạng tầm quan trọng của biến và rút khuyến nghị | Nhóm chỉ số nào đóng góp nhiều nhất cho việc phân hạng? |
+
+## Phương pháp và chiến lược cho từng mục tiêu
+
+| Mục tiêu | Các bước | Công cụ thống kê |
+|----------|----------|------------------|
+| M1 | Kiểm tra NA, dòng trùng, miền giá trị; đặt quy tắc loại giá trị bất hợp lý sinh lý; tạo BMI | Thống kê mô tả, quy tắc miền giá trị, quy tắc IQR (chỉ để khảo sát) |
+| M2 | Bảng tóm tắt tổng thể và theo hạng; histogram, boxplot theo hạng và giới; ma trận tương quan | Trung bình, độ lệch chuẩn, trung vị, độ lệch (skewness), tương quan Spearman |
+| M3 | Kiểm định khác biệt giữa 4 hạng cho từng biến; kiểm định so sánh cặp; kiểm định độc lập với giới tính; hồi quy logistic thứ tự (OR hiệu chỉnh) | Kruskal–Wallis và $\varepsilon^2$, Wilcoxon cặp (hiệu chỉnh Holm), $\chi^2$ và Cramér's V, `polr` |
+| M4 | Chia 80/20 phân tầng; kiểm chứng chéo 5 lớp để chọn tham số; đánh giá trên tập kiểm tra; so sánh có kiểm định | Multinomial logistic, logistic thứ tự, Random Forest; Accuracy, Kappa, weighted Kappa, F1; bootstrap, McNemar |
+| M5 | Độ quan trọng theo hoán vị và Gini; so sánh các nhóm biến | Permutation importance, so sánh 3 tập biến |
+
+Lý do chọn kiểm định phi tham số cho M3: nhiều biến lệch hoặc đa đỉnh (xem phần 3), nên so sánh theo hạng (rank) an toàn hơn so sánh trung bình.
+
+# Dữ liệu và làm sạch (M1)
+
+## Đọc dữ liệu và từ điển biến
+
+```{r doc-du-lieu}
+raw <- read_csv("bodyPerformance.csv", show_col_types = FALSE)
+stopifnot(ncol(raw) == 12)
+names(raw) <- c("age", "gender", "height_cm", "weight_kg", "body_fat", "diastolic",
+                "systolic", "grip_force", "sit_bend", "sit_ups", "broad_jump", "class")
+glimpse(raw)
+```
+
+```{r tu-dien, echo=FALSE}
+tu_dien <- tibble::tribble(
+  ~`Biến`, ~`Ý nghĩa`, ~`Đơn vị / giá trị`,
+  "age", "Tuổi", "năm",
+  "gender", "Giới tính", "F: nữ, M: nam",
+  "height_cm", "Chiều cao", "cm",
+  "weight_kg", "Cân nặng", "kg",
+  "body_fat", "Phần trăm mỡ cơ thể", "%",
+  "diastolic", "Huyết áp tâm trương", "mmHg",
+  "systolic", "Huyết áp tâm thu", "mmHg",
+  "grip_force", "Lực bóp tay", "kg",
+  "sit_bend", "Độ dẻo: ngồi gập người về phía trước", "cm (âm: chưa chạm mũi chân)",
+  "sit_ups", "Số lần gập bụng", "lần",
+  "broad_jump", "Nhảy xa tại chỗ", "cm",
+  "class", "Hạng hiệu suất", "A (tốt nhất) > B > C > D"
+)
+kable(tu_dien, caption = "Từ điển biến (đơn vị huyết áp là mmHg, không phải \"phút\" như mô tả trong đề).")
+```
+
+## Kiểm tra chất lượng dữ liệu
+
+```{r kiem-tra}
+cat("Số dòng:", nrow(raw), "| Số ô thiếu (NA):", sum(is.na(raw)),
+    "| Số dòng trùng:", sum(duplicated(raw)), "\n")
+cat("Khoảng tuổi thực tế:", range(raw$age), "(đề bài ghi 20–64)\n")
+print(table(raw$class))
+summary(raw)
+```
+
+Không có ô thiếu. Bốn hạng gần như cân bằng tuyệt đối (khoảng 3,348 người mỗi hạng), nên Accuracy là thước đo hợp lý và mức đoán ngẫu nhiên là khoảng 25%. Tuy nhiên, bảng `summary` cho thấy vài giá trị bất hợp lý (huyết áp bằng 0, độ dẻo 213 cm, mỡ cơ thể 78%). Các giá trị này được xử lý bằng **quy tắc sinh lý có lập luận**, không dùng IQR mù quáng.
+
+```{r quy-tac}
+co_gia_tri <- raw |>
+  mutate(
+    trung   = duplicated(raw),
+    huyet_ap = diastolic < 40 | systolic < 70 | diastolic >= systolic,
+    gap_nguoi = sit_bend > 60,
+    mo_co_the = body_fat > 60
+  )
+
+bang_loai <- tibble(
+  `Quy tắc loại` = c("Dòng trùng lặp hoàn toàn",
+                     "Huyết áp bất hợp lý (tâm trương < 40, tâm thu < 70 hoặc tâm trương ≥ tâm thu)",
+                     "Độ dẻo > 60 cm (vượt khả năng cơ thể; hai giá trị 185 và 213 cm)",
+                     "Mỡ cơ thể > 60% (không phù hợp với người đang tập luyện)"),
+  `Số dòng` = c(sum(co_gia_tri$trung), sum(co_gia_tri$huyet_ap),
+                sum(co_gia_tri$gap_nguoi), sum(co_gia_tri$mo_co_the))
+)
+kable(bang_loai, caption = "Các quy tắc loại bỏ giá trị bất hợp lý")
+
+du_lieu_sach <- co_gia_tri |>
+  filter(!(trung | huyet_ap | gap_nguoi | mo_co_the)) |>
+  dplyr::select(-trung, -huyet_ap, -gap_nguoi, -mo_co_the)
+
+n_loai <- nrow(raw) - nrow(du_lieu_sach)
+cat("Số dòng bị loại:", n_loai, "(", pct(n_loai / nrow(raw), 2), ") | Còn lại:", nrow(du_lieu_sach), "\n")
+luu_bang(bang_loai, "bang_loai_bo")
+```
+
+**Giữ lại có chủ đích:** độ dẻo âm (642 người, nghĩa là chưa chạm được mũi chân, hoàn toàn hợp lệ); giá trị 0 ở lực bóp tay (3), số lần gập bụng (125) và nhảy xa (10), vì đây có thể là kết quả bài đo thật của người kém thể lực chứ không nhất thiết là lỗi nhập liệu.
+
+## Ngoại lai theo quy tắc IQR (chỉ khảo sát, không loại)
+
+Quy tắc IQR **không** được dùng để loại bỏ dữ liệu, vì (i) điểm nằm ngoài rào Tukey ở các biến sinh lý phần lớn vẫn là giá trị hợp lệ; (ii) nếu định nghĩa ngoại lai theo từng nhóm BMI thì sẽ là lập luận vòng, do nhóm BMI được tạo từ chính BMI. Ta chỉ đếm số điểm ngoài rào Tukey để biết mức độ lệch, giữ lại các điểm này và dùng phương pháp bền (kiểm định hạng, Random Forest).
+
+```{r iqr}
+dem_iqr <- function(x) {
+  q <- quantile(x, c(.25, .75)); i <- q[2] - q[1]
+  sum(x < q[1] - 1.5 * i | x > q[2] + 1.5 * i)
+}
+bien_so_goc <- c("age", "body_fat", "diastolic", "systolic", "grip_force",
+                 "sit_bend", "sit_ups", "broad_jump")
+bang_iqr <- tibble(`Biến` = bien_so_goc,
+                   `Số điểm ngoài rào Tukey` = sapply(du_lieu_sach[bien_so_goc], dem_iqr)) |>
+  mutate(`Tỉ lệ` = pct(`Số điểm ngoài rào Tukey` / nrow(du_lieu_sach)))
+kable(bang_iqr, caption = "Số điểm ngoài rào Tukey (không loại bỏ)")
+```
+
+## Tạo biến mới: BMI
+
+Chiều cao và cân nặng tương quan chặt (r ≈ 0.7) và đều chứa thông tin về vóc dáng, nên được gộp thành $BMI = \text{cân nặng (kg)} / \text{chiều cao (m)}^2$. Phân nhóm theo WHO: thiếu cân $<18.5$; bình thường $[18.5, 25)$; thừa cân $[25, 30)$; béo phì $\ge 30$.
+
+```{r bmi}
+dat <- du_lieu_sach |>
+  mutate(
+    bmi = round(weight_kg / (height_cm / 100)^2, 2),
+    bmi_nhom = cut(bmi, c(-Inf, 18.5, 25, 30, Inf), right = FALSE,
+                   labels = c("Thiếu cân", "Bình thường", "Thừa cân", "Béo phì")),
+    gender = factor(gender, levels = c("F", "M")),
+    class  = factor(class, levels = rev(LV), ordered = TRUE)   # D < C < B < A
+  )
+cat("Tương quan chiều cao – cân nặng:", round(cor(dat$height_cm, dat$weight_kg), 3), "\n")
+table(dat$bmi_nhom)
+
+# Tập biến dùng để mô hình hóa (bỏ chiều cao, cân nặng vì đã có BMI; bỏ nhóm BMI vì dư thừa)
+bien_so <- c("age", "body_fat", "diastolic", "systolic", "grip_force",
+             "sit_bend", "sit_ups", "broad_jump", "bmi")
+dm <- dat |> dplyr::select(all_of(c(bien_so, "gender", "class")))
+```
+
+# Mô tả và trực quan hóa dữ liệu (M2)
+
+## Thống kê mô tả tổng hợp
+
+```{r mo-ta}
+skew <- function(x) mean((x - mean(x))^3) / sd(x)^3
+bang_mt <- dm |>
+  summarise(across(all_of(bien_so),
+                   list(tb = mean, dlc = sd, tv = median, min = min, max = max, lech = skew),
+                   .names = "{.col}__{.fn}")) |>
+  pivot_longer(everything(), names_to = c("Biến", "tk"), names_sep = "__") |>
+  pivot_wider(names_from = tk, values_from = value) |>
+  rename(`Trung bình` = tb, `Độ lệch chuẩn` = dlc, `Trung vị` = tv,
+         `Nhỏ nhất` = min, `Lớn nhất` = max, `Độ lệch (skewness)` = lech)
+kable(bang_mt, digits = 2, caption = "Thống kê mô tả các biến định lượng (n = 13,380)")
+luu_bang(bang_mt, "bang_mo_ta")
+```
+
+```{r mo-ta-hang}
+bang_hang <- dm |>
+  pivot_longer(all_of(bien_so), names_to = "Biến", values_to = "gt") |>
+  group_by(Biến, class) |>
+  summarise(tb = mean(gt), s = sd(gt), .groups = "drop") |>
+  mutate(txt = sprintf("%.1f (%.1f)", tb, s)) |>
+  dplyr::select(Biến, class, txt) |>
+  pivot_wider(names_from = class, values_from = txt) |>
+  dplyr::select(Biến, A, B, C, D)
+kable(bang_hang, caption = "Trung bình (độ lệch chuẩn) của từng biến theo hạng hiệu suất")
+luu_bang(bang_hang, "bang_theo_hang")
+
+bang_gioi <- dat |>
+  group_by(gender) |>
+  summarise(n = n(), across(all_of(c("age", "body_fat", "grip_force", "sit_ups", "broad_jump")), mean),
+            .groups = "drop")
+kable(bang_gioi, digits = 1, caption = "Trung bình một số chỉ số theo giới tính")
+```
+
+```{r gioi-hang}
+tb_gh <- table(Gioi = dat$gender, Hang = factor(dat$class, levels = LV))
+tb_gh
+round(100 * prop.table(tb_gh, 1), 1)
+```
+
+## Phân phối từng biến
+
+```{r hist}
+p <- dm |>
+  pivot_longer(all_of(bien_so), names_to = "Biến", values_to = "gt") |>
+  ggplot(aes(gt)) +
+  geom_histogram(bins = 30, fill = "#9ecae1", colour = "white") +
+  facet_wrap(~Biến, scales = "free") +
+  labs(x = NULL, y = "Số người", title = "Phân phối các biến định lượng")
+luu_hinh(p, "hist_bien", 8, 5.5)
+```
+
+Nhận xét: `age` lệch phải (nhiều người trẻ, lại có đỉnh nhỏ ở cuối độ tuổi 60); `grip_force` có hai đỉnh do trộn hai giới; `sit_bend` có phân bố rất hẹp với đuôi dài; các biến còn lại gần đối xứng. Hai đỉnh của `grip_force` là dấu hiệu sớm rằng **giới tính cần được tách ra hoặc hiệu chỉnh** khi so sánh.
+
+```{r hang-gioi}
+tb_hang <- dat |> count(class) |> mutate(class = factor(class, levels = LV))
+p <- ggplot(tb_hang, aes(class, n, fill = class)) +
+  geom_col(width = .7) + geom_text(aes(label = n), vjust = -.4, size = 3.5) +
+  scale_fill_manual(values = mau_hang, guide = "none") +
+  labs(x = "Hạng hiệu suất", y = "Số người", title = "Số người theo hạng (cân bằng)")
+luu_hinh(p, "so_nguoi_theo_hang", 5, 3.5)
+```
+
+## So sánh các chỉ số giữa các hạng và giữa hai giới
+
+```{r box}
+p <- dm |>
+  mutate(class = factor(class, levels = LV)) |>
+  pivot_longer(all_of(bien_so), names_to = "Biến", values_to = "gt") |>
+  ggplot(aes(class, gt, fill = gender)) +
+  geom_boxplot(outlier.size = .4, linewidth = .3) +
+  facet_wrap(~Biến, scales = "free_y") +
+  scale_fill_manual(values = c(F = "#fdae61", M = "#74add1"), name = "Giới tính") +
+  labs(x = "Hạng hiệu suất (A tốt nhất)", y = NULL,
+       title = "Phân phối các chỉ số theo hạng và giới tính")
+luu_hinh(p, "box_theo_hang_gioi", 8.5, 6)
+```
+
+```{r bmi-hang}
+p <- dat |>
+  mutate(class = factor(class, levels = LV)) |>
+  count(bmi_nhom, class) |>
+  group_by(bmi_nhom) |> mutate(tl = n / sum(n)) |> ungroup() |>
+  ggplot(aes(bmi_nhom, tl, fill = class)) +
+  geom_col(position = "fill", width = .7) +
+  scale_fill_manual(values = mau_hang, name = "Hạng") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Nhóm BMI (WHO)", y = "Tỉ lệ", title = "Cơ cấu hạng hiệu suất theo nhóm BMI")
+luu_hinh(p, "bmi_theo_hang", 6.5, 4)
+```
+
+## Ma trận tương quan
+
+Dùng tương quan hạng Spearman (phù hợp với biến lệch và quan hệ đơn điệu); giới tính mã hóa M = 1 và hạng mã hóa A = 4, ..., D = 1.
+
+```{r tuong-quan}
+dm_num <- dm |>
+  mutate(gioi_M = as.integer(gender == "M"), hang_A4 = as.integer(class)) |>
+  dplyr::select(all_of(bien_so), gioi_M, hang_A4)
+R <- cor(dm_num, method = "spearman")
+thu_tu <- hclust(as.dist(1 - R))$order
+R_long <- as.data.frame(as.table(R[thu_tu, thu_tu])) |> setNames(c("x", "y", "r"))
+p <- ggplot(R_long, aes(x, y, fill = r)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%.2f", r)), size = 2.8) +
+  scale_fill_gradient2(low = "#4575b4", mid = "white", high = "#d73027",
+                       limits = c(-1, 1), name = "Spearman") +
+  labs(x = NULL, y = NULL, title = "Ma trận tương quan Spearman") +
+  theme(axis.text.x = element_text(angle = 40, hjust = 1))
+luu_hinh(p, "tuong_quan", 7.5, 6)
+luu_bang(as.data.frame(round(R, 3)) |> tibble::rownames_to_column("bien"), "ma_tran_tuong_quan")
+```
+
+```{r vif}
+# Hệ số phóng đại phương sai (VIF) tính trực tiếp, không cần gói ngoài
+vif_tay <- sapply(c(bien_so, "gioi_M"), function(v) {
+  r2 <- summary(lm(reformulate(setdiff(c(bien_so, "gioi_M"), v), v), data = dm_num))$r.squared
+  1 / (1 - r2)
+})
+bang_vif <- tibble(Biến = names(vif_tay), VIF = as.numeric(vif_tay))
+kable(bang_vif, digits = 2, caption = "VIF của các biến đưa vào mô hình (VIF > 5 là đáng lo)")
+luu_bang(bang_vif, "bang_vif")
+```
+
+Nhận xét: cặp huyết áp tâm thu – tâm trương có Spearman ≈ `r round(R["systolic", "diastolic"], 2)` nhưng không gây vấn đề; mọi VIF đều xấp xỉ 5 hoặc thấp hơn. VIF của giới tính (≈ `r round(vif_tay[["gioi_M"]], 1)`) ở ngưỡng biên vì giới tính gắn chặt với lực bóp tay, mỡ cơ thể và nhảy xa; cần ghi nhớ điều này khi đọc OR của giới tính, nhưng nó không làm sai lệch dự đoán. Việc dùng BMI thay cho chiều cao và cân nặng (tương quan `r round(cor(dat$height_cm, dat$weight_kg), 2)` với nhau) tránh được việc đưa hai biến trùng lặp thông tin vào cùng mô hình.
+
+# Yếu tố gắn với hạng hiệu suất (M3)
+
+## Kiểm định khác biệt giữa bốn hạng
+
+```{r kw}
+kw_bien <- lapply(bien_so, function(v) {
+  kw <- kruskal.test(dm[[v]] ~ dm$class)
+  H <- unname(kw$statistic)
+  pw <- pairwise.wilcox.test(dm[[v]], dm$class, p.adjust.method = "holm", exact = FALSE)$p.value
+  tibble(`Biến` = v, H = H, `p-value` = kw$p.value,
+         `ε²` = H / (nrow(dm) - 1),
+         `Số cặp khác biệt (/6)` = sum(pw < 0.05, na.rm = TRUE))
+}) |> bind_rows() |>
+  mutate(`Mức ảnh hưởng` = cut(`ε²`, c(-Inf, .01, .06, .14, Inf),
+                               labels = c("không đáng kể", "nhỏ", "trung bình", "lớn")))
+bang_kw <- kw_bien |> arrange(desc(`ε²`))
+kable(bang_kw |> mutate(`p-value` = fp(`p-value`)), digits = 3,
+      caption = "Kruskal–Wallis theo hạng; ε² = H/(n−1); Wilcoxon cặp hiệu chỉnh Holm")
+luu_bang(bang_kw, "bang_kruskal")
+```
+
+Cả chín biến đều khác biệt có ý nghĩa thống kê giữa các hạng (p < 0.0001), nhưng với n = 13,380 điều này gần như tất yếu, nên cần nhìn vào **cỡ ảnh hưởng** $\varepsilon^2$. Độ dẻo (`sit_bend`, $\varepsilon^2$ = `r f3(bang_kw$"ε²"[bang_kw$Biến == "sit_bend"])`) và số lần gập bụng (`r f3(bang_kw$"ε²"[bang_kw$Biến == "sit_ups"])`) có cỡ ảnh hưởng lớn; phần trăm mỡ, BMI và nhảy xa ở mức trung bình; lực bóp tay ở mức nhỏ; còn huyết áp và tuổi **gần như không phân biệt được các hạng khi xét riêng lẻ** (ε² < 0.01). Kiểm định cặp cho thấy các biến mạnh phân biệt đủ cả 6 cặp hạng.
+
+## Giới tính và nhóm BMI so với hạng
+
+```{r chi}
+cramer_v <- function(tb) { x <- suppressWarnings(chisq.test(tb)); sqrt(unname(x$statistic) / (sum(tb) * (min(dim(tb)) - 1))) }
+tb1 <- table(dat$gender, dat$class); tb2 <- table(dat$bmi_nhom, dat$class)
+x1 <- chisq.test(tb1); x2 <- chisq.test(tb2)
+bang_chi <- tibble(
+  `Cặp biến` = c("Giới tính × Hạng", "Nhóm BMI × Hạng"),
+  `χ²` = c(unname(x1$statistic), unname(x2$statistic)),
+  df = c(x1$parameter, x2$parameter),
+  `p-value` = fp(c(x1$p.value, x2$p.value)),
+  `Cramér's V` = c(cramer_v(tb1), cramer_v(tb2))
+)
+kable(bang_chi, digits = 3, caption = "Kiểm định độc lập χ²")
+luu_bang(bang_chi, "bang_chi")
+```
+
+Giới tính và hạng chỉ liên hệ yếu (V = `r f3(bang_chi$"Cramér's V"[1])`), nhưng nhóm BMI liên hệ rõ hơn (V = `r f3(bang_chi$"Cramér's V"[2])`): hạng D chiếm `r pct(prop.table(tb2, 1)["Béo phì", "D"])` ở nhóm béo phì so với `r pct(prop.table(tb2, 1)["Bình thường", "D"])` ở nhóm bình thường. Tuy vậy BMI chỉ giải thích một phần nhỏ hạng hiệu suất (xem tiếp phần hồi quy).
+
+## Tương quan với hạng theo từng giới
+
+```{r spearman-gioi}
+rho <- function(d, v) cor(d[[v]], as.integer(d$class), method = "spearman")
+bang_rho <- tibble(
+  `Biến` = bien_so,
+  `Chung` = sapply(bien_so, \(v) rho(dm, v)),
+  `Nữ`    = sapply(bien_so, \(v) rho(filter(dm, gender == "F"), v)),
+  `Nam`   = sapply(bien_so, \(v) rho(filter(dm, gender == "M"), v))
+) |> arrange(desc(abs(`Chung`)))
+kable(bang_rho, digits = 3, caption = "Hệ số Spearman giữa từng biến và hạng (A = 4, ..., D = 1)")
+luu_bang(bang_rho, "bang_rho_gioi")
+```
+
+Việc tách theo giới cho thấy dấu và độ lớn của nhiều tương quan *khác nhau giữa nam và nữ*: ví dụ lực bóp tay và nhảy xa có thể tương quan dương rõ ở từng giới nhưng bị "pha loãng" khi gộp chung vì nam có lực bóp tay cao hơn nữ trong khi tỉ lệ nam ở hạng cao lại thấp hơn. Do đó cần mô hình hiệu chỉnh đồng thời giới tính và tuổi.
+
+## Hồi quy logistic thứ tự (hiệu chỉnh đồng thời)
+
+Biến mục tiêu `class` có thứ bậc D < C < B < A nên mô hình logistic thứ tự (tỉ lệ odds tỉ lệ) là phù hợp. Các biến định lượng được chuẩn hóa (z-score) để hệ số so sánh được: $OR$ là hệ số nhân odds thuộc hạng *tốt hơn* khi biến tăng 1 độ lệch chuẩn, các biến khác giữ nguyên.
+
+```{r polr-suy-dien}
+mu_all <- sapply(dm[bien_so], mean); sd_all <- sapply(dm[bien_so], sd)
+dm_z <- dm; dm_z[bien_so] <- scale(dm[bien_so])
+m_ord <- polr(class ~ ., data = dm_z, Hess = TRUE)
+he_so <- coef(summary(m_ord))[seq_along(coef(m_ord)), ]
+ci <- suppressMessages(confint(m_ord))
+bang_or <- tibble(
+  `Biến` = rownames(he_so),
+  OR = exp(he_so[, "Value"]),
+  `CI 95% dưới` = exp(ci[, 1]), `CI 95% trên` = exp(ci[, 2]),
+  `p-value` = 2 * pnorm(-abs(he_so[, "t value"]))
+) |> arrange(desc(abs(log(OR))))
+kable(bang_or |> mutate(`p-value` = fp(`p-value`)), digits = 2,
+      caption = "Tỉ số odds (OR) thuộc hạng tốt hơn, tính trên 1 SD (gender: M so với F)")
+luu_bang(bang_or, "bang_or")
+```
+
+```{r polr-forest}
+p <- bang_or |>
+  mutate(`Biến` = reorder(`Biến`, OR)) |>
+  ggplot(aes(OR, `Biến`)) +
+  geom_vline(xintercept = 1, linetype = 2, colour = "grey50") +
+  geom_pointrange(aes(xmin = `CI 95% dưới`, xmax = `CI 95% trên`), colour = "#2c7fb8") +
+  scale_x_log10() +
+  labs(x = "OR (thang log)", y = NULL,
+       title = "Odds thuộc hạng tốt hơn khi biến tăng 1 SD",
+       subtitle = "Hồi quy logistic thứ tự, hiệu chỉnh đồng thời tất cả biến")
+luu_hinh(p, "forest_or", 7, 4.2)
+```
+
+```{r kiem-tra-po}
+# Kiểm tra giả định tỉ lệ odds một cách thực dụng: so với mô hình multinomial (không ràng buộc)
+m_mn_full <- multinom(factor(class, ordered = FALSE) ~ ., data = dm_z, trace = FALSE, maxit = 500)
+lr <- deviance(m_ord) - deviance(m_mn_full)
+df_lr <- m_mn_full$edf - m_ord$edf
+cat(sprintf("LR = %.1f, df = %d, p = %s | AIC: ordinal = %.0f, multinomial = %.0f\n",
+            lr, df_lr, fp(pchisq(lr, df_lr, lower.tail = FALSE)), AIC(m_ord), AIC(m_mn_full)))
+```
+
+Với cỡ mẫu lớn, kiểm định này gần như luôn bác bỏ giả định tỉ lệ odds chặt; vì vậy ta không dựa vào p-value đơn thuần mà **so sánh trực tiếp khả năng dự đoán** ở phần 5, và xem mô hình thứ tự là công cụ *diễn giải*.
+
+```{r polr-hieu-ung}
+# Xác suất dự đoán theo từng biến (các biến khác ở trung vị; tách theo giới)
+bien_xem <- c("sit_ups", "grip_force", "broad_jump", "sit_bend")
+trung_vi <- sapply(dm[bien_so], median)
+luoi <- lapply(bien_xem, function(v) {
+  gt <- seq(quantile(dm[[v]], .05), quantile(dm[[v]], .95), length.out = 40)
+  lapply(c("F", "M"), function(g) {
+    nd <- as.data.frame(matrix(rep(trung_vi, each = 40), nrow = 40, dimnames = list(NULL, bien_so)))
+    nd[[v]] <- gt
+    nd$gender <- factor(g, levels = c("F", "M"))
+    nd_z <- nd; nd_z[bien_so] <- sweep(sweep(as.matrix(nd[bien_so]), 2, mu_all), 2, sd_all, "/")
+    pr <- as.data.frame(predict(m_ord, newdata = nd_z, type = "probs"))
+    cbind(bien = v, gioi = g, x = gt, pr) |> pivot_longer(all_of(LV), names_to = "Hạng", values_to = "xs")
+  }) |> bind_rows()
+}) |> bind_rows()
+
+p <- ggplot(luoi, aes(x, xs, colour = `Hạng`, linetype = gioi)) +
+  geom_line(linewidth = .8) +
+  facet_wrap(~bien, scales = "free_x") +
+  scale_colour_manual(values = mau_hang) +
+  scale_linetype_manual(values = c(F = "solid", M = "dashed"), name = "Giới tính") +
+  labs(x = "Giá trị biến", y = "Xác suất dự đoán",
+       title = "Xác suất thuộc từng hạng khi thay đổi một chỉ số thể lực",
+       subtitle = "Các biến khác ở trung vị; mô hình logistic thứ tự")
+luu_hinh(p, "hieu_ung_polr", 8, 5)
+```
+
+Đọc kết quả (mỗi OR tính khi biến đó tăng 1 SD, giữ các biến khác cố định):
+
+- **Số lần gập bụng** (OR ≈ `r round(bang_or$OR[bang_or$Biến == "sit_ups"], 1)`) và **độ dẻo** (OR ≈ `r round(bang_or$OR[bang_or$Biến == "sit_bend"], 1)`) là hai chỉ số có tác động mạnh nhất tới khả năng thuộc hạng tốt hơn; lực bóp tay (OR ≈ `r round(bang_or$OR[bang_or$Biến == "grip_force"], 1)`) và nhảy xa (OR ≈ `r round(bang_or$OR[bang_or$Biến == "broad_jump"], 1)`) có tác động dương nhỏ hơn.
+- **BMI** làm giảm odds thuộc hạng tốt hơn (OR ≈ `r round(bang_or$OR[bang_or$Biến == "bmi"], 2)`) ngay cả khi đã tính đến các bài đo thể lực; mỡ cơ thể (OR ≈ `r round(bang_or$OR[bang_or$Biến == "body_fat"], 2)`) và huyết áp tâm trương có tác động âm rất nhỏ; huyết áp tâm thu không có ý nghĩa (p = `r fp(bang_or$"p-value"[bang_or$Biến == "systolic"])`).
+- **Tuổi và giới tính đổi chiều sau khi hiệu chỉnh.** Khi xét riêng, tuổi gần như không liên quan tới hạng (Spearman ≈ `r round(bang_rho$Chung[bang_rho$Biến == "age"], 2)`), nhưng sau khi cố định các bài đo thể lực, tuổi lớn hơn lại làm tăng mạnh odds thuộc hạng tốt hơn (OR ≈ `r round(bang_or$OR[bang_or$Biến == "age"], 1)`); nam giới có odds thấp hơn nữ rất nhiều (OR ≈ `r round(bang_or$OR[bang_or$Biến == "genderM"], 2)`) ở cùng mức kết quả đo. Điều này **gợi ý** rằng hạng A–D được phân theo mức đạt *tương đối so với nhóm cùng tuổi và giới*, chứ không theo số đo tuyệt đối. Đây là giả thuyết cần xác nhận bằng tài liệu mô tả cách phân hạng của bộ dữ liệu.
+
+Biểu đồ xác suất dự đoán cho cùng thông điệp: khi gập bụng hoặc độ dẻo tăng, xác suất thuộc hạng A tăng và xác suất thuộc hạng D giảm rõ rệt, còn đường của nam và nữ tách nhau (cùng một số đo nhưng xác suất hạng khác nhau).
+
+# Mô hình dự đoán hạng hiệu suất (M4)
+
+## Chia dữ liệu và thiết lập đánh giá
+
+Dữ liệu được chia phân tầng theo hạng: 80% huấn luyện (chọn tham số bằng kiểm chứng chéo 5 lớp), 20% kiểm tra (chỉ dùng một lần để báo cáo). Các biến định lượng được chuẩn hóa bằng trung bình và độ lệch chuẩn *của tập huấn luyện* (tránh rò rỉ thông tin). Random Forest không cần chuẩn hóa.
+
+```{r chia}
+set.seed(2024)
+idx <- createDataPartition(dm$class, p = 0.8, list = FALSE)
+train <- dm[idx, ]; test <- dm[-idx, ]
+cat("Huấn luyện:", nrow(train), "| Kiểm tra:", nrow(test), "\n")
+rbind(train = round(prop.table(table(train$class)), 3),
+      test  = round(prop.table(table(test$class)), 3))
+```
+
+```{r ham-mo-hinh}
+chuan_hoa <- function(tr, te) {
+  mu <- sapply(tr[bien_so], mean); s <- sapply(tr[bien_so], sd)
+  ap <- function(d) { d[bien_so] <- sweep(sweep(as.matrix(d[bien_so]), 2, mu), 2, s, "/"); d }
+  list(tr = ap(tr), te = ap(te))
+}
+chuan_nhan <- function(x) factor(as.character(x), levels = LV)
+
+# Huấn luyện một mô hình trên tr và dự đoán lớp trên te
+huan_luyen_du_doan <- function(loai, tr, te, mtry = 3, ntree = 300) {
+  if (loai == "rf") {
+    d_tr <- tr |> mutate(class = factor(class, ordered = FALSE))
+    rf <- randomForest(class ~ ., data = d_tr, mtry = mtry, ntree = ntree, importance = FALSE)
+    return(list(pred = chuan_nhan(predict(rf, te)), prob = predict(rf, te, type = "prob")[, LV]))
+  }
+  s <- chuan_hoa(tr, te)
+  if (loai == "multinom") {
+    m <- multinom(factor(class, ordered = FALSE) ~ ., data = s$tr, trace = FALSE, maxit = 500)
+    return(list(pred = chuan_nhan(predict(m, s$te)), prob = predict(m, s$te, type = "probs")[, LV]))
+  }
+  m <- polr(class ~ ., data = s$tr, Hess = FALSE)
+  list(pred = chuan_nhan(predict(m, s$te)), prob = predict(m, s$te, type = "probs")[, LV])
+}
+
+# Các độ đo từ ma trận nhầm lẫn (hàng = thực tế, cột = dự đoán)
+do_do <- function(pred, thuc) {
+  x <- table(Thuc = chuan_nhan(thuc), Du_doan = chuan_nhan(pred))
+  n <- sum(x); acc <- sum(diag(x)) / n
+  pe <- sum(rowSums(x) * colSums(x)) / n^2
+  kappa <- (acc - pe) / (1 - pe)
+  # weighted kappa bình phương (phạt nhầm lẫn xa hạng nhiều hơn)
+  k <- nrow(x); w <- 1 - outer(1:k, 1:k, \(i, j) (i - j)^2 / (k - 1)^2)
+  po_w <- sum(w * x) / n; pe_w <- sum(w * outer(rowSums(x), colSums(x))) / n^2
+  prec <- diag(x) / colSums(x); rec <- diag(x) / rowSums(x)
+  f1 <- 2 * prec * rec / (prec + rec)
+  gan <- sum(x[abs(row(x) - col(x)) <= 1]) / n
+  list(bang = x, acc = acc, kappa = kappa, wkappa = (po_w - pe_w) / (1 - pe_w),
+       prec = prec, rec = rec, f1 = f1, macro_f1 = mean(f1), trong_1_hang = gan)
+}
+```
+
+> **Lưu ý về Macro-F1:** Macro-F1 được tính là trung bình F1 của từng hạng, $F1_i = 2P_iR_i/(P_i+R_i)$. Không dùng công thức $2\bar P\bar R/(1/\bar P + 1/\bar R)$ vì công thức này chia cho tổng nghịch đảo thay vì tổng và làm Macro-F1 thấp giả tạo khoảng 2.5 lần. Mọi chỉ số (Accuracy, Kappa, F1) đều được tính từ cùng một ma trận nhầm lẫn để nhất quán.
+
+## Chọn tham số và so sánh bằng kiểm chứng chéo 5 lớp
+
+```{r cv}
+set.seed(2024)
+folds <- createFolds(train$class, k = 5)
+cac_mtry <- c(2, 3, 4, 6, 8)
+
+cv_mot <- function(loai, mtry = 3) {
+  sapply(folds, function(f) {
+    d <- do_do(huan_luyen_du_doan(loai, train[-f, ], train[f, ], mtry = mtry, ntree = 200)$pred, train$class[f])
+    c(acc = d$acc, kappa = d$kappa, f1 = d$macro_f1)
+  })
+}
+kq_cv <- list(multinom = cv_mot("multinom"), polr = cv_mot("polr"))
+for (m in cac_mtry) kq_cv[[paste0("rf_mtry", m)]] <- cv_mot("rf", m)
+
+bang_cv <- bind_rows(lapply(names(kq_cv), function(n) {
+  x <- kq_cv[[n]]
+  tibble(`Mô hình` = n, `Accuracy TB` = mean(x["acc", ]), `Accuracy SD` = sd(x["acc", ]),
+         `Kappa TB` = mean(x["kappa", ]), `Macro-F1 TB` = mean(x["f1", ]))
+}))
+kable(bang_cv, digits = 4, caption = "Kiểm chứng chéo 5 lớp trên tập huấn luyện")
+luu_bang(bang_cv, "bang_cv")
+
+mtry_tot <- cac_mtry[which.max(sapply(paste0("rf_mtry", cac_mtry), \(n) mean(kq_cv[[n]]["acc", ])))]
+cat("mtry được chọn:", mtry_tot, "\n")
+```
+
+## Mô hình cuối cùng và đánh giá trên tập kiểm tra
+
+```{r final}
+set.seed(2024)
+kq <- list(
+  multinom = huan_luyen_du_doan("multinom", train, test),
+  polr     = huan_luyen_du_doan("polr", train, test),
+  rf       = huan_luyen_du_doan("rf", train, test, mtry = mtry_tot, ntree = 500)
+)
+nhan <- c(multinom = "Multinomial logistic", polr = "Logistic thứ tự", rf = "Random Forest")
+dd <- lapply(kq, \(k) do_do(k$pred, test$class))
+
+bang_so_sanh <- bind_rows(lapply(names(dd), function(n) {
+  b <- binom.test(sum(diag(dd[[n]]$bang)), sum(dd[[n]]$bang))$conf.int
+  tibble(`Mô hình` = nhan[[n]], Accuracy = dd[[n]]$acc,
+         `CI 95% dưới` = b[1], `CI 95% trên` = b[2],
+         Kappa = dd[[n]]$kappa, `Weighted κ` = dd[[n]]$wkappa,
+         `Macro-F1` = dd[[n]]$macro_f1, `Đúng hoặc lệch ≤ 1 hạng` = dd[[n]]$trong_1_hang)
+}))
+kable(bang_so_sanh, digits = 3, caption = "So sánh ba mô hình trên tập kiểm tra (đoán ngẫu nhiên ≈ 0.25)")
+luu_bang(bang_so_sanh, "bang_so_sanh_mo_hinh")
+```
+
+Random Forest đạt Accuracy `r pct(bang_so_sanh$Accuracy[3])` (khoảng tin cậy 95%: `r pct(bang_so_sanh$"CI 95% dưới"[3])` – `r pct(bang_so_sanh$"CI 95% trên"[3])`) so với `r pct(bang_so_sanh$Accuracy[1])` của multinomial logistic và `r pct(bang_so_sanh$Accuracy[2])` của logistic thứ tự; cả ba đều vượt xa mức đoán ngẫu nhiên 25%. Hai mô hình tuyến tính gần như ngang nhau, và mô hình thứ tự (ít tham số hơn) cho tỉ lệ đúng hoặc lệch tối đa một hạng cao nhất (`r pct(bang_so_sanh$"Đúng hoặc lệch ≤ 1 hạng"[2])`), nghĩa là sai lầm của nó thường là nhầm sang hạng kề bên. Weighted κ của Random Forest (`r f3(bang_so_sanh$"Weighted κ"[3])`) cũng cao nhất.
+
+```{r ma-tran-nham}
+for (n in c("multinom", "rf")) { cat("\n", nhan[[n]], "(hàng: thực tế, cột: dự đoán)\n"); print(dd[[n]]$bang) }
+luu_bang(as.data.frame.matrix(dd$rf$bang) |> tibble::rownames_to_column("Thuc"), "ma_tran_nham_rf")
+luu_bang(as.data.frame.matrix(dd$multinom$bang) |> tibble::rownames_to_column("Thuc"), "ma_tran_nham_multinom")
+
+bang_hang_rf <- tibble(Hạng = LV, Precision = dd$rf$prec, Recall = dd$rf$rec, F1 = dd$rf$f1)
+bang_hang_mn <- tibble(Hạng = LV, Precision = dd$multinom$prec, Recall = dd$multinom$rec, F1 = dd$multinom$f1)
+kable(bang_hang_rf, digits = 3, caption = "Random Forest: Precision / Recall / F1 theo hạng")
+kable(bang_hang_mn, digits = 3, caption = "Multinomial logistic: Precision / Recall / F1 theo hạng")
+luu_bang(bang_hang_rf, "bang_hang_rf"); luu_bang(bang_hang_mn, "bang_hang_mn")
+```
+
+```{r hm-nham}
+hm <- as.data.frame(dd$rf$bang) |>
+  group_by(Thuc) |> mutate(tl = Freq / sum(Freq)) |> ungroup()
+p <- ggplot(hm, aes(Du_doan, Thuc, fill = tl)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%d\n(%.0f%%)", Freq, 100 * tl)), size = 3.2) +
+  scale_y_discrete(limits = rev) +
+  scale_fill_gradient(low = "white", high = "#2c7fb8", labels = scales::percent, name = "Tỉ lệ theo hàng") +
+  labs(x = "Hạng dự đoán", y = "Hạng thực tế", title = "Ma trận nhầm lẫn của Random Forest")
+luu_hinh(p, "ma_tran_nham_rf", 5.5, 4.5)
+```
+
+Random Forest nhận diện tốt nhất hai đầu thang: hạng D (Precision `r pct(bang_hang_rf$Precision[4])`) và hạng A (Recall `r pct(bang_hang_rf$Recall[1])`). Hai hạng giữa B và C khó nhất (F1 lần lượt `r f3(bang_hang_rf$F1[2])` và `r f3(bang_hang_rf$F1[3])`), vì chúng nằm giữa hai hạng kề bên và ranh giới giữa các hạng liên tiếp vốn mờ. Phần lớn nhầm lẫn rơi vào hạng liền kề (xem ma trận). Với multinomial logistic, hạng B chỉ đạt F1 = `r f3(bang_hang_mn$F1[2])`, tức là mô hình này gần như không tách được hạng B khỏi các hạng kề.
+
+## Kiểm định sự khác biệt giữa Random Forest và Multinomial logistic
+
+```{r kiem-dinh-so-sanh}
+dung_rf <- kq$rf$pred == chuan_nhan(test$class)
+dung_mn <- kq$multinom$pred == chuan_nhan(test$class)
+# McNemar trên các cặp (đúng/sai)
+mc <- mcnemar.test(table(RF = dung_rf, Multinom = dung_mn))
+# Bootstrap cặp cho chênh lệch Accuracy
+set.seed(2024)
+bt <- boot(as.integer(dung_rf) - as.integer(dung_mn), \(x, i) mean(x[i]), R = 4000)
+bci <- boot.ci(bt, type = "perc")$percent[4:5]
+cat(sprintf("Chênh lệch Accuracy (RF − Multinomial) = %.3f | Bootstrap 95%% CI: [%.3f, %.3f] | McNemar χ² = %.1f, p %s\n",
+            mean(dung_rf) - mean(dung_mn), bci[1], bci[2], unname(mc$statistic),
+            ifelse(mc$p.value < 1e-4, "< 0.0001", paste("=", round(mc$p.value, 4)))))
+luu_bang(tibble(chenh_lech = mean(dung_rf) - mean(dung_mn), ci_duoi = bci[1], ci_tren = bci[2],
+                mcnemar_chi2 = unname(mc$statistic), mcnemar_p = mc$p.value), "kiem_dinh_rf_vs_mn")
+```
+
+Random Forest hơn multinomial logistic khoảng `r round(100 * (mean(dung_rf) - mean(dung_mn)), 1)` điểm phần trăm Accuracy; khoảng bootstrap 95% (`r round(100 * bci[1], 1)` đến `r round(100 * bci[2], 1)` điểm) không chứa 0 và kiểm định McNemar có p < 0.0001. Kết quả nhất quán với kiểm chứng chéo, nên ưu thế của Random Forest không phải do may rủi của một lần chia dữ liệu.
+
+# Tầm quan trọng của biến và vai trò của từng nhóm chỉ số (M5)
+
+## Độ quan trọng trong Random Forest
+
+```{r importance}
+set.seed(2024)
+rf_cuoi <- randomForest(factor(class, ordered = FALSE) ~ ., data = train,
+                        mtry = mtry_tot, ntree = 500, importance = TRUE)
+imp <- tibble(`Biến` = rownames(rf_cuoi$importance),
+              `Giảm Accuracy khi hoán vị` = importance(rf_cuoi, type = 1, scale = FALSE)[, 1],
+              `Giảm Gini trung bình` = importance(rf_cuoi, type = 2)[, 1]) |>
+  arrange(desc(`Giảm Accuracy khi hoán vị`))
+kable(imp, digits = 3, caption = "Độ quan trọng của biến (Random Forest)")
+luu_bang(imp, "bang_importance")
+
+p <- imp |>
+  pivot_longer(-`Biến`, names_to = "Thước đo", values_to = "gt") |>
+  mutate(`Biến` = factor(`Biến`, levels = rev(imp$`Biến`))) |>
+  ggplot(aes(gt, `Biến`)) +
+  geom_col(fill = "#2c7fb8", width = .7) +
+  facet_wrap(~`Thước đo`, scales = "free_x") +
+  labs(x = NULL, y = NULL, title = "Độ quan trọng của biến trong Random Forest")
+luu_hinh(p, "importance_rf", 8, 4)
+```
+
+Giảm Gini có xu hướng thiên lệch về biến liên tục có nhiều giá trị khác nhau và bất lợi cho biến nhị phân, nên không nên chỉ dựa vào Gini (theo Gini giới tính xếp cuối): theo độ quan trọng hoán vị, giới tính đứng thứ `r which(imp$Biến == "gender")` trong 10 biến (giảm Accuracy `r f3(imp$"Giảm Accuracy khi hoán vị"[imp$Biến == "gender"])`), cao hơn lực bóp tay, mỡ cơ thể, BMI và nhảy xa. Độ dẻo (`r f3(imp$"Giảm Accuracy khi hoán vị"[imp$Biến == "sit_bend"])`) và số lần gập bụng (`r f3(imp$"Giảm Accuracy khi hoán vị"[imp$Biến == "sit_ups"])`) vẫn là hai biến quan trọng nhất theo cả hai thước đo; huyết áp gần như không đóng góp (< 0.005). Tuổi đứng thứ ba (`r f3(imp$"Giảm Accuracy khi hoán vị"[imp$Biến == "age"])`), nhất quán với phát hiện ở phần M3 rằng tuổi và giới tính tác động qua việc *hiệu chỉnh* kết quả đo.
+
+## Nhóm chỉ số nào đóng góp nhiều nhất?
+
+Ta so sánh Random Forest chỉ dùng **bài kiểm tra thể lực** (lực bóp tay, độ dẻo, gập bụng, nhảy xa), chỉ dùng **thành phần cơ thể và nhân khẩu** (tuổi, giới, BMI, mỡ, huyết áp), và dùng **tất cả**.
+
+```{r nhom-bien}
+tap_bien <- list(
+  `Chỉ bài kiểm tra thể lực` = c("grip_force", "sit_bend", "sit_ups", "broad_jump"),
+  `Chỉ thành phần cơ thể, huyết áp, tuổi, giới` = c("age", "gender", "bmi", "body_fat", "diastolic", "systolic"),
+  `Tất cả biến` = c(bien_so, "gender")
+)
+set.seed(2024)
+bang_nhom <- bind_rows(lapply(names(tap_bien), function(n) {
+  v <- tap_bien[[n]]
+  tr <- train[, c(v, "class")]; te <- test[, c(v, "class")]
+  rf <- randomForest(factor(class, ordered = FALSE) ~ ., data = tr, ntree = 500)
+  d <- do_do(chuan_nhan(predict(rf, te)), te$class)
+  tibble(`Tập biến` = n, `Số biến` = length(v), Accuracy = d$acc, Kappa = d$kappa, `Macro-F1` = d$macro_f1)
+}))
+kable(bang_nhom, digits = 3, caption = "Random Forest với các tập biến khác nhau (tập kiểm tra)")
+luu_bang(bang_nhom, "bang_nhom_bien")
+```
+
+Chỉ riêng bốn bài kiểm tra thể lực đã đạt Accuracy `r pct(bang_nhom$Accuracy[1])`; nhóm thành phần cơ thể, huyết áp, tuổi và giới tính đứng riêng chỉ đạt `r pct(bang_nhom$Accuracy[2])` (hơn mức ngẫu nhiên 25% nhưng thấp hơn nhiều); khi **kết hợp** cả hai, Accuracy tăng lên `r pct(bang_nhom$Accuracy[3])`. Mức tăng lớn hơn hẳn tổng đóng góp riêng rẽ này là dấu hiệu của tương tác: các bài đo thể lực chỉ "đọc" đúng khi được đặt cạnh tuổi, giới tính (và vóc dáng) của người đó. Kết quả phù hợp với giả thuyết phân hạng tương đối ở phần M3, nhưng bản thân dữ liệu không đủ để chứng minh giả thuyết này.
+
+# Kết luận và khuyến nghị
+
+```{r so-lieu-ket-luan, include=FALSE}
+b <- bang_so_sanh
+rf_acc <- b$Accuracy[b$`Mô hình` == "Random Forest"]
+mn_acc <- b$Accuracy[b$`Mô hình` == "Multinomial logistic"]
+tb_hang_tb <- dm |> group_by(class) |> summarise(across(c(sit_bend, sit_ups), mean), .groups = "drop")
+tbA <- filter(tb_hang_tb, class == "A"); tbD <- filter(tb_hang_tb, class == "D")
+```
+
+**Tóm tắt kết quả chính** (số liệu lấy từ các bảng ở trên):
+
+1. **Dữ liệu (M1):** không thiếu giá trị; loại `r n_loai` dòng (`r pct(n_loai / nrow(raw), 2)`) trùng lặp hoặc bất hợp lý sinh lý; giữ các giá trị hiếm nhưng hợp lệ.
+2. **Mô tả (M2):** bốn hạng cân bằng; hạng D khác hạng A rõ nhất ở độ dẻo (trung bình `r round(tbD$sit_bend, 1)` cm so với `r round(tbA$sit_bend, 1)` cm) và số lần gập bụng (`r round(tbD$sit_ups, 1)` so với `r round(tbA$sit_ups, 1)` lần); giới tính và độ tuổi làm méo các so sánh gộp, nên các suy luận quan trọng đều hiệu chỉnh đồng thời.
+3. **Yếu tố gắn với hạng (M3):** độ dẻo và số lần gập bụng là hai yếu tố mạnh nhất (cỡ ảnh hưởng lớn; OR hiệu chỉnh `r round(bang_or$OR[bang_or$Biến == "sit_bend"], 1)` và `r round(bang_or$OR[bang_or$Biến == "sit_ups"], 1)` trên 1 SD); BMI và mỡ cơ thể làm giảm khả năng thuộc hạng tốt; huyết áp gần như không phân biệt hạng; tuổi và giới tính tác động qua việc hiệu chỉnh kết quả đo chứ không đứng riêng.
+4. **Dự đoán (M4):** Random Forest đạt Accuracy `r pct(rf_acc)` trên tập kiểm tra, so với `r pct(mn_acc)` của multinomial logistic; chênh lệch có ý nghĩa thống kê theo cả McNemar lẫn bootstrap. Phần lớn sai lầm rơi vào hạng liền kề.
+5. **Nhóm chỉ số (M5):** bài kiểm tra thể lực đứng riêng đạt `r pct(bang_nhom$Accuracy[1])`, thành phần cơ thể cùng tuổi, giới và huyết áp đứng riêng chỉ `r pct(bang_nhom$Accuracy[2])`, kết hợp đạt `r pct(bang_nhom$Accuracy[3])`.
+
+**Khuyến nghị cho chuyên gia sức khỏe:** theo dõi đồng thời nhiều chỉ số thay vì chỉ cân nặng hay BMI, vì BMI chỉ giải thích một phần nhỏ hạng hiệu suất; đánh giá mỗi người **so với nhóm cùng giới và độ tuổi**; ưu tiên các bài đo có độ phân biệt cao nhất theo bảng độ quan trọng (độ dẻo, số lần gập bụng).
+
+**Hạn chế:** (i) dữ liệu cắt ngang nên không suy ra nhân quả; (ii) không có biến về tần suất tập, dinh dưỡng, giấc ngủ nên **không thể** kết luận về các lời khuyên lối sống (các lời khuyên kiểu "ăn đúng, ngủ đủ" không thể rút ra từ dữ liệu này); (iii) hạng A–D có khả năng được xây dựng từ chính các bài đo, nên khả năng dự đoán cao một phần phản ánh cách phân hạng chứ không phải quy luật sinh học độc lập; (iv) mô hình tuyến tính cộng tính không bắt được quan hệ phi tuyến và tương tác giới–tuổi–thể lực, đây có thể là một phần lý do Random Forest vượt trội (nhưng chưa được kiểm chứng riêng); (v) mẫu là người tham gia chương trình tập luyện tại Hàn Quốc, cần thận trọng khi khái quát.
+
+# Phụ lục
+
+```{r session}
+sessionInfo()
+```
